@@ -1,0 +1,21 @@
+name: Diagnose nightly build issue
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  diagnose:
+    if: >-
+      (github.event.action == 'opened' &&
+       contains(github.event.issue.labels.*.name, 'nightlybuild')) ||
+      (github.event.action == 'labeled' &&
+       github.event.label.name == 'nightlybuild')
+    uses: TransactionProcessing/org-ci-workflows/.github/workflows/codex-issue-diagnosis.yml@main
+    with:
+      issue_number: ${{ github.event.issue.number }}
