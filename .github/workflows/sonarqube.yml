@@ -1,0 +1,57 @@
+name: SonarQube analysis
+# Configure SONAR_PROJECT_KEY and SONAR_ORGANIZATION as Actions variables,
+# and SONAR_TOKEN and NEON_DATABASE_URL as Actions secrets before enabling.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  analysis:
+    if: vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    outputs:
+      ce_task_id: ${{ steps.task.outputs.ceTaskId }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Install scanner
+        run: dotnet tool install --global dotnet-sonarscanner
+      - name: Restore
+        env:
+          PUBLIC_FEED: ${{ secrets.PUBLICFEEDURL }}
+          PRIVATE_FEED: ${{ secrets.PRIVATEFEED_URL }}
+        run: |
+          sources=()
+          if [ -n "$PUBLIC_FEED" ]; then sources+=(--source "$PUBLIC_FEED"); fi
+          if [ -n "$PRIVATE_FEED" ]; then sources+=(--source "$PRIVATE_FEED"); fi
+          dotnet restore "TransactionProcessor.Mobile.sln" "${sources[@]}"
+      - name: Analyze and build
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+        run: |
+          dotnet sonarscanner begin /k:"$SONAR_PROJECT_KEY" /o:"$SONAR_ORGANIZATION" /d:sonar.token="$SONAR_TOKEN" /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml"
+          dotnet build "TransactionProcessor.Mobile.sln" --configuration Release --no-restore
+          dotnet test "TransactionProcessor.Mobile.sln" --configuration Release --no-build --collect:"XPlat Code Coverage;Format=opencover" --results-directory TestResults
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+      - name: Read analysis task
+        id: task
+        run: grep '^ceTaskId=' .sonarqube/out/.sonar/report-task.txt >> "$GITHUB_OUTPUT"
+  sync:
+    needs: analysis
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+      issues: write
+    uses: TransactionProcessing/org-ci-workflows/.github/workflows/sync-sonar-issues.yml@main
+    with:
+      project_key: ${{ vars.SONAR_PROJECT_KEY }}
+      ce_task_id: ${{ needs.analysis.outputs.ce_task_id }}
+    secrets: inherit
