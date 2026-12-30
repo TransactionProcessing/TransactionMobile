@@ -1,6 +1,7 @@
 name: SonarQube analysis
 # Configure SONAR_PROJECT_KEY and SONAR_ORGANIZATION as Actions variables,
 # and SONAR_TOKEN and NEON_DATABASE_URL as Actions secrets before enabling.
+# Set SONAR_SYNC_ENABLED=true only after disabling the Codacy sync.
 on:
   push:
   pull_request:
@@ -46,7 +47,7 @@ jobs:
         run: grep '^ceTaskId=' .sonarqube/out/.sonar/report-task.txt >> "$GITHUB_OUTPUT"
   sync:
     needs: analysis
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: vars.SONAR_SYNC_ENABLED == 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
       contents: read
       issues: write
