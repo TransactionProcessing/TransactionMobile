@@ -1,0 +1,85 @@
+name: SonarQube analysis
+# Configure SONAR_PROJECT_KEY and SONAR_ORGANIZATION as Actions variables,
+# and SONAR_TOKEN and NEON_DATABASE_URL as Actions secrets.
+# Enable SONAR_SYNC_ENABLED after reconciling existing Codacy tickets.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    if: vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Install scanner and coverage tool
+        run: |
+          dotnet tool install --global dotnet-sonarscanner
+          dotnet tool install --global dotnet-coverage
+      - name: Restore
+        env:
+          PUBLIC_FEED: ${{ secrets.PUBLICFEEDURL }}
+          PRIVATE_FEED: ${{ secrets.PRIVATEFEED_URL }}
+        run: |
+          sources=()
+          if [ -n "$PUBLIC_FEED" ]; then sources+=(--source "$PUBLIC_FEED"); fi
+          if [ -n "$PRIVATE_FEED" ]; then sources+=(--source "$PRIVATE_FEED"); fi
+          dotnet restore "TransactionProcessor.Mobile.sln" "${sources[@]}"
+      - name: Analyze and build
+        env:
+          ASPNETCORE_ENVIRONMENT: Production
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          coverage_args=()
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] || [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            coverage_args+=(/d:sonar.cs.vscoveragexml.reportsPaths="TestResults/sonar/*.xml")
+          fi
+          dotnet sonarscanner begin /k:"$SONAR_PROJECT_KEY" /o:"$SONAR_ORGANIZATION" /d:sonar.token="$SONAR_TOKEN" "${coverage_args[@]}"
+          dotnet build "TransactionProcessor.Mobile.sln" --configuration Release --no-restore
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] || [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            mkdir -p TestResults/sonar
+            for project in \
+              "TransactionProcessor.Mobile.BusinessLogic.Tests/TransactionProcessor.Mobile.BusinessLogic.Tests.csproj"; do
+              report="$GITHUB_WORKSPACE/TestResults/sonar/$(basename "$project" .csproj).xml"
+              dotnet-coverage collect "dotnet test --project $project --configuration Release --no-build --no-restore" --output-format xml --output "$report"
+              if [ ! -s "$report" ]; then
+                echo "Coverage report missing for $project" >&2
+                exit 1
+              fi
+            done
+          fi
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+      - name: Save analysis task ID for issue sync
+        if: vars.SONAR_SYNC_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TASK_FILE: .sonarqube/out/.sonar/report-task.txt
+        run: |
+          task_id=$(sed -n 's/^ceTaskId=//p' "$TASK_FILE")
+          if [[ ! "$task_id" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            echo "Invalid or missing analysis task ID" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/sonar-task"
+          printf '%s\n' "$task_id" > "$RUNNER_TEMP/sonar-task/ce-task-id.txt"
+      - name: Upload analysis task ID
+        if: vars.SONAR_SYNC_ENABLED == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonar-analysis-task
+          path: ${{ runner.temp }}/sonar-task/ce-task-id.txt
+          retention-days: 3
+          overwrite: true
